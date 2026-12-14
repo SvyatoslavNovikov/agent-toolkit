@@ -1,9 +1,12 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from atk import binding, cursor, load, update
+from atk import HERE, binding, cursor, install_resolver, load, update
 
 
 class RegistryTests(unittest.TestCase):
@@ -33,6 +36,99 @@ class RegistryTests(unittest.TestCase):
     def paths(self, *roots):
         return cursor({"hook_event_name": "workspaceOpen",
                        "workspace_roots": list(map(str, roots))}, self.reg)["pluginPaths"]
+
+    def lookup(self, root, *args, valid=False):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(self.reg.with_name("resolve.py")), *args],
+            cwd=root, capture_output=True, encoding="utf-8")
+        if valid:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            return json.loads(result.stdout)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn(str(self.reg.parent.parent), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_isolated_lookup(self):
+        install_resolver(self.reg)
+        profile_b = self.other.parent / "unrelated" / "метод B"
+        shutil.copytree(self.profile, profile_b)
+        second = binding(self.other, profile_b)
+        update(self.reg, self.other, second)
+        before = self.reg.read_bytes()
+        for root, entry in [(self.root, self.entry), (self.other, second)]:
+            self.assertEqual(self.lookup(root, valid=True),
+                             {k: entry[k] for k in ("root", "core", "profile")})
+        self.lookup(self.root, "--root", str(self.other))
+        self.lookup(self.root, "--registry", str(self.reg))
+        self.lookup(self.root.parent)
+        nested = self.root / "sub"
+        nested.mkdir()
+        self.lookup(nested)
+        self.assertEqual(self.reg.read_bytes(), before)
+        self.assertEqual(set(p.name for p in self.root.iterdir()), {".git", "context.md", "sub"})
+
+    def test_changed_and_unbound(self):
+        install_resolver(self.reg)
+        self.lookup(self.other)
+        update(self.reg, self.other, binding(self.other, self.profile))
+        (self.root / ".git").rename(self.root / ".previous")
+        (self.root / ".git").mkdir()
+        self.lookup(self.root)
+        self.lookup(self.other, valid=True)
+        (self.profile / "lint.py").write_text("# changed")
+        self.lookup(self.other)
+
+    def test_invalid_registry_and_errors_are_private(self):
+        install_resolver(self.reg)
+        db = load(self.reg)
+        db["bindings"][0]["profile"] = str(self.other / "missing")
+        self.reg.write_text(json.dumps(db))
+        self.lookup(self.root)
+        db["bindings"].append(self.entry)
+        self.reg.write_text(json.dumps(db))
+        self.lookup(self.root)
+        self.reg.write_text("{")
+        self.lookup(self.root)
+        self.reg.unlink()
+        self.lookup(self.root)
+        self.assertFalse(self.reg.exists())
+
+    def test_installer_protects_local_edits(self):
+        install_resolver(self.reg)
+        target = self.reg.with_name("resolve.py")
+        install_resolver(self.reg)
+        target.write_text("# local")
+        with self.assertRaises(ValueError):
+            install_resolver(self.reg)
+        self.assertEqual(target.read_text(), "# local")
+        install_resolver(self.reg, replace=True)
+        self.assertEqual(target.read_bytes(), (HERE / "resolve.py").read_bytes())
+        with self.assertRaises(ValueError):
+            install_resolver(self.root / "registry.json")
+
+    def test_moved_project_and_separate_core(self):
+        install_resolver(self.reg)
+        elsewhere = self.root.parent / "tools elsewhere" / "ядро"
+        for name in ("plugin", "profile.json", "SETUP.md", "atk.py", "workspace_open.py",
+                     "resolve.py", "check_codex.py"):
+            src = HERE / name
+            if src.is_dir():
+                shutil.copytree(src, elsewhere / name)
+            else:
+                shutil.copy2(src, elsewhere / name)
+        moved = self.root.rename(self.root.with_name("переезд"))
+        self.lookup(moved)
+        result = subprocess.run([sys.executable, "-I", "-B", str(elsewhere / "atk.py"),
+                                 "--registry", str(self.reg), "bind", "--profile", str(self.profile)],
+                                cwd=moved, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lookup(moved, valid=True),
+                         dict(root=str(moved), core=str(elsewhere), profile=str(self.profile)))
+        self.assertFalse(self.paths(moved))
+        (elsewhere / "atk.py").write_text("raise SystemExit('unexpected execution')")
+        self.lookup(moved)
 
     def test_isolation_and_removal(self):
         self.assertEqual(self.paths(self.root), self.entry["plugins"])

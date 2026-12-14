@@ -1,6 +1,5 @@
 """Local profile registry. Run with python -B atk.py --help."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,97 +7,51 @@ import subprocess
 import sys
 import tempfile
 
-from workspace_open import directory, root_path, select
+# Isolated Python (-I) does not put the script directory on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import resolve
+from resolve import load, read
+from workspace_open import root_path, select
 
 HERE = Path(__file__).resolve().parent
 REGISTRY = Path.home() / ".agent-toolkit" / "registry.json"
 EMPTY = {"pluginPaths": []}
 
 
-def read(file):
-    return json.loads(file.read_text(encoding="utf-8"))
-
-
-def load(file):
-    data = read(file) if file.exists() else {"version": 1, "bindings": []}
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("bindings"), list):
-        raise ValueError("Unsupported registry")
-    seen = set()
-    for item in data["bindings"]:
-        if not isinstance(item, dict) or not isinstance(item.get("root"), str):
-            raise ValueError("Bad binding")
-        key = Path(item["root"])
-        if not key.is_absolute() or key in seen:
-            raise ValueError("Ambiguous registry")
-        seen.add(key)
-    return data
-
-
-def identity(root):
-    git = root / ".git"
-    if not (git.is_file() or git.is_dir()) or git.resolve(strict=True) != git:
-        raise ValueError("Expected the Git worktree root")
-    stamp = git.stat()
-    if not stamp.st_ino:
-        raise ValueError("Cannot identify Git directory")
-    return [stamp.st_dev, stamp.st_ino, git.read_text(encoding="utf-8") if git.is_file() else ""]
-
-
-def digest(base):
-    h = hashlib.sha256()
-    names = ["plugin", "SETUP.md", "profile.json"]
-    if base == HERE:
-        names.extend(["atk.py", "workspace_open.py", "check_codex.py"])
-    else:
-        names.append(read(base / "profile.json")["lint"])
-    for name in names:
-        target = base / name
-        if not target.is_relative_to(base):
-            raise ValueError("Invalid release path")
-        if target.resolve(strict=True) != target:
-            raise ValueError("Unexpected link")
-        paths = sorted(target.rglob("*")) if target.is_dir() else [target]
-        for path in paths:
-            if path.resolve(strict=True) != path or path.is_symlink():
-                raise ValueError("Links in release")
-            if path.is_file():
-                h.update(path.relative_to(base).as_posix().encode() + b"\0")
-                h.update(hashlib.sha256(path.read_bytes()).digest())
-    return h.hexdigest()
-
-
 def binding(root, profile):
-    for folder in (root, HERE, profile):
-        directory(str(folder))
-    if any(x == y or x in y.parents or y in x.parents
-           for x, y in ((root, HERE), (root, profile), (HERE, profile))):
-        raise ValueError("Separate repositories required")
-    pair = [HERE, profile]
-    core, method = [read(folder / "profile.json") for folder in pair]
-    if core["kind"] != "core" or method["kind"] != "method" or core["api"] != method["requires"]:
-        raise ValueError("Incompatible toolkit API")
-    if Path(method["lint"]).name != method["lint"] or not (profile / method["lint"]).is_file():
-        raise ValueError("Invalid linter")
-    for marker in method["markers"]:
-        file = root / marker
-        if not file.is_relative_to(root) or file.resolve(strict=True) != file or not file.is_file():
-            raise ValueError("Missing or invalid project marker")
-    for folder, spec in zip(pair, [core, method]):
-        for client in ("cursor", "codex"):
-            manifest = read(folder / "plugin" / ("." + client + "-plugin") / "plugin.json")
-            if (manifest["name"], manifest["version"]) != (spec["name"], spec["version"]):
-                raise ValueError("Unexpected plugin manifest")
-    return dict(root=str(root), identity=identity(root), core=str(HERE), profile=str(profile),
-                plugins=[str(p / "plugin") for p in pair], hashes=[digest(p) for p in pair])
+    return resolve.binding(root, profile, HERE)
 
 
 def current(root, data):
-    item = next((b for b in data["bindings"] if Path(b["root"]) == root), None)
-    if not item:
-        raise ValueError("No matching binding")
-    if item["core"] != str(HERE) or item != binding(root, directory(item["profile"])):
-        raise ValueError("Worktree or toolkit changed. Review before rebinding.")
-    return item
+    return resolve.current(root, data, HERE)
+
+
+def install_resolver(registry, replace=False):
+    if registry.name != "registry.json":
+        raise ValueError("Resolver requires registry.json in a dedicated machine directory")
+    folder = registry.parent
+    if folder.is_relative_to(HERE) or any((p / ".git").exists() for p in (folder, *folder.parents)):
+        raise ValueError("Install the resolver outside Git repositories")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "resolve.py"
+    source = (HERE / "resolve.py").read_bytes()
+    if target.is_symlink() or target.resolve() != target:
+        raise ValueError("Unexpected resolver link")
+    if target.exists():
+        if target.read_bytes() == source:
+            return
+        if not replace:
+            raise ValueError("Resolver changed. Review before using --replace.")
+    with tempfile.TemporaryDirectory(dir=folder) as stage:
+        tmp = Path(stage) / "resolve.py"
+        tmp.write_bytes(source)
+        if replace:
+            os.replace(tmp, target)
+        elif os.name == "nt":
+            # Windows rename fails if the destination appeared during staging.
+            tmp.rename(target)
+        else:
+            os.link(tmp, target)
 
 
 def update(file, root, entry, replace=False):
@@ -147,6 +100,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--registry", type=Path, default=REGISTRY)
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("install-resolver").add_argument("--replace", action="store_true")
     for name in ("bind", "unbind", "status", "lint", "cursor", "cursor-config", "codex-check"):
         cmd = commands.add_parser(name)
         if name not in ("cursor", "cursor-config"):
@@ -156,6 +110,9 @@ def main():
             cmd.add_argument("--replace", action="store_true")
     args = parser.parse_args()
     file = args.registry.resolve()
+    if args.action == "install-resolver":
+        install_resolver(file, args.replace)
+        return 0
     if args.action == "cursor":
         try:
             print(json.dumps(cursor(json.loads(sys.stdin.buffer.read()), file)))
@@ -188,7 +145,7 @@ def main():
         from check_codex import check
         check(entry)
         return 0
-    print(json.dumps({"root": str(root), "profile": str(profile), "version": spec["version"],
+    print(json.dumps({"root": str(root), "core": str(HERE), "profile": str(profile), "version": spec["version"],
                       "instructions": str(profile / "SETUP.md"), "plugins": entry["plugins"],
                       "skills": sorted(s.parent.name for p in entry["plugins"] for s in Path(p).glob("skills/*/SKILL.md")),
                       "roles": sorted(s.stem for p in entry["plugins"] for s in Path(p).glob("agents/*.md")),

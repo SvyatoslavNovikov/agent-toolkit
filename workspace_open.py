@@ -9,23 +9,14 @@ from pathlib import Path
 import re
 import sys
 
+from resolve import directory
+
 
 def root_path(value):
     """Cursor on Windows uses URI-style /C:/... for workspace_roots."""
     if os.name == "nt" and isinstance(value, str) and re.match(r"^/[A-Za-z]:/", value):
         value = value[1:]
     return directory(value)
-
-
-def directory(value):
-    if not isinstance(value, str) or not Path(value).is_absolute():
-        raise ValueError("Expected an absolute local path")
-    path = Path(value)
-    if os.name == "nt" and path.drive.startswith("\\\\"):
-        raise ValueError("Network and device roots are outside the local probe")
-    if not path.is_dir() or path.is_symlink() or path.resolve(strict=True) != path:
-        raise ValueError("Expected an existing, canonical directory")
-    return path
 
 
 def select(event, registry):
