@@ -1,6 +1,8 @@
 """Local profile registry. Run with python -B atk.py --help."""
 import argparse
 import json
+import hashlib
+from urllib.parse import urlsplit
 import os
 from pathlib import Path
 import subprocess
@@ -18,8 +20,55 @@ REGISTRY = Path.home() / ".agent-toolkit" / "registry.json"
 EMPTY = {"pluginPaths": []}
 
 
-def binding(root, profile):
-    return resolve.binding(root, profile, HERE)
+def binding(root, profile, modules=()):
+    return resolve.binding(root, profile, HERE, sorted(modules))
+
+
+def project_directory(registry, entry):
+    key = hashlib.sha256(os.path.normcase(entry["root"]).encode()).hexdigest()[:20]
+    folder = registry.parent / "projects" / key
+    if (folder.resolve() != folder or any(folder.is_relative_to(Path(entry[k]))
+                                         for k in ("root", "core", "profile"))):
+        raise ValueError("Expected a separate machine-local directory")
+    return folder
+
+
+def module_configs(registry, entry):
+    # A fresh checkout at the same path must not inherit API destinations.
+    stamp = hashlib.sha256(json.dumps([entry["identity"], entry["profile"]]).encode()).hexdigest()[:20]
+    folder = project_directory(registry, entry) / "integrations" / stamp
+    if folder.resolve() != folder:
+        raise ValueError("Unexpected link in local configuration")
+    return folder
+
+
+def integration_config(registry, entry, name):
+    config = module_configs(registry, entry) / (name + ".config.json")
+    if config.is_symlink() or config.resolve() != config:
+        raise ValueError("Unexpected integration config link")
+    if not config.exists():
+        return config, None
+    data = read(config)
+    template = read(Path(entry["profile"]) / "integrations" / name / "scripts" / config.name)
+    if not isinstance(data, dict) or data.keys() - template.keys():
+        raise ValueError("Use only fields from the integration template")
+    url = urlsplit(data.get("base_url", ""))
+    if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError("Expected HTTPS base_url without credentials, query or fragment")
+    return config, url.hostname
+
+
+def run_integration(registry, entry, name, args):
+    profile = Path(entry["profile"])
+    if (name not in entry.get("modules", []) or
+            read(profile / "profile.json")["integrations"][name] != "cli"):
+        raise ValueError("Integration not enabled for this project or no CLI")
+    config, host = integration_config(registry, entry, name)
+    if not host and args != ["--help"]:
+        raise ValueError("Configure the local integration first")
+    script = profile / "integrations" / name / "scripts" / (name + "_cli.py")
+    env = dict(os.environ, ATK_INTEGRATION_CONFIG=str(config))
+    return subprocess.call([sys.executable, "-I", "-B", str(script), *args], cwd=entry["root"], env=env)
 
 
 def current(root, data):
@@ -54,7 +103,7 @@ def install_resolver(registry, replace=False):
             os.link(tmp, target)
 
 
-def update(file, root, entry, replace=False):
+def update(file, root, entry, replace=False, expected=None):
     if file.is_relative_to(root) or file.is_relative_to(HERE) or (
             entry and file.is_relative_to(Path(entry["profile"]))):
         raise ValueError("Store registry outside all repositories")
@@ -66,6 +115,8 @@ def update(file, root, entry, replace=False):
         db = load(file)
         rows = db["bindings"]
         old = next((b for b in rows if Path(b["root"]) == root), None)
+        if expected is not None and old != expected:
+            raise ValueError("Binding changed during selection")
         if old == entry:
             return
         if old:
@@ -101,11 +152,17 @@ def main():
     parser.add_argument("--registry", type=Path, default=REGISTRY)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("install-resolver").add_argument("--replace", action="store_true")
-    for name in ("bind", "unbind", "status", "lint", "sync", "cursor", "cursor-config", "codex-check"):
+    for name in ("bind", "unbind", "status", "lint", "sync", "modules", "run", "cursor", "cursor-config", "codex-check"):
         cmd = commands.add_parser(name)
         if name not in ("cursor", "cursor-config"):
             cmd.add_argument("--root", type=Path, default=Path.cwd())
+        if name == "modules":
+            cmd.add_argument("--set", nargs="*", metavar="NAME", help="Replace the complete selection")
+        if name == "run":
+            cmd.add_argument("module")
+            cmd.add_argument("arguments", nargs=argparse.REMAINDER)
         if name == "bind":
+            cmd.add_argument("--modules", nargs="*", default=[])
             cmd.add_argument("--profile", type=Path, required=True)
             cmd.add_argument("--replace", action="store_true")
     args = parser.parse_args()
@@ -135,10 +192,23 @@ def main():
         update(file, root, None)
         return 0
     if args.action == "bind":
-        update(file, root, binding(root, args.profile.absolute()), args.replace)
+        update(file, root, binding(root, args.profile.absolute(), args.modules), args.replace)
     entry = current(root, load(file))
     profile = Path(entry["profile"])
     spec = read(profile / "profile.json")
+    if args.action == "modules":
+        if args.set is not None:
+            selected = binding(root, profile, args.set)
+            if any(entry[k] != selected[k] for k in ("identity", "profile", "root", "core")):
+                raise ValueError("Project changed during selection")
+            update(file, root, selected, replace=True, expected=entry)
+            entry = current(root, load(file))
+        print(json.dumps({"modules": entry.get("modules", []), "config_dir": str(module_configs(file, entry))}))
+        return 0
+    if args.action == "run":
+        if root != Path.cwd():
+            raise ValueError("Run integrations from the selected project root")
+        return run_integration(file, entry, args.module, args.arguments)
     if args.action in ("lint", "sync"):
         command = [sys.executable, "-I", "-B", str(profile / spec["lint"]), "--root", str(root)]
         if args.action == "sync":
@@ -151,6 +221,7 @@ def main():
         check(entry)
         return 0
     print(json.dumps({"root": str(root), "core": str(HERE), "profile": str(profile), "version": spec["version"],
+                      "modules": entry.get("modules", []),
                       "instructions": str(profile / "SETUP.md"), "plugins": entry["plugins"],
                       "skills": sorted(s.parent.name for p in entry["plugins"] for s in Path(p).glob("skills/*/SKILL.md")),
                       "roles": sorted(s.stem for p in entry["plugins"] for s in Path(p).glob("agents/*.md")),

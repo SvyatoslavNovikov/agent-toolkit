@@ -5,6 +5,7 @@ Install next to the machine registry. Keep this file standard-library only.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -49,13 +50,24 @@ def identity(root):
     return [stamp.st_dev, stamp.st_ino, git.read_text(encoding="utf-8") if git.is_file() else ""]
 
 
-def digest(base, *, is_core):
+def digest(base, *, is_core, modules=()):
     h = hashlib.sha256()
     names = ["plugin", "SETUP.md", "profile.json"]
     if is_core:
         names.extend(["resolve.py", "atk.py", "workspace_open.py", "check_codex.py"])
     else:
-        names.append(read(base / "profile.json")["lint"])
+        spec = read(base / "profile.json")
+        names.append(spec["lint"])
+        if modules:
+            if not isinstance(modules, (tuple, list)) or sorted(set(modules)) != list(modules):
+                raise ValueError("Expected distinct sorted module names")
+            for name in modules:
+                if (not re.fullmatch(r"[a-z][a-z0-9-]*", name) or name == "common"
+                        or spec.get("integrations", {}).get(name) not in ("cli", "claude")):
+                    raise ValueError("Unknown integration")
+                names.append("integrations/" + name)
+            if any(spec["integrations"][name] == "cli" for name in modules):
+                names.append("integrations/common")
     for name in names:
         target = base / name
         if not target.is_relative_to(base):
@@ -66,13 +78,13 @@ def digest(base, *, is_core):
         for path in paths:
             if path.resolve(strict=True) != path or path.is_symlink():
                 raise ValueError("Links in release")
-            if path.is_file():
+            if path.is_file() and not ("__pycache__" in path.parts and path.suffix == ".pyc"):
                 h.update(path.relative_to(base).as_posix().encode() + b"\0")
                 h.update(hashlib.sha256(path.read_bytes()).digest())
     return h.hexdigest()
 
 
-def binding(root, profile, core_dir):
+def binding(root, profile, core_dir, modules=()):
     for folder in (root, core_dir, profile):
         directory(str(folder))
     if any(x == y or x in y.parents or y in x.parents
@@ -93,8 +105,12 @@ def binding(root, profile, core_dir):
             manifest = read(folder / "plugin" / ("." + client + "-plugin") / "plugin.json")
             if (manifest["name"], manifest["version"]) != (spec["name"], spec["version"]):
                 raise ValueError("Unexpected plugin manifest")
-    return dict(root=str(root), identity=identity(root), core=str(core_dir), profile=str(profile),
-                plugins=[str(p / "plugin") for p in pair], hashes=[digest(p, is_core=p == core_dir) for p in pair])
+    entry = dict(root=str(root), identity=identity(root), core=str(core_dir), profile=str(profile),
+                 plugins=[str(p / "plugin") for p in pair],
+                 hashes=[digest(core_dir, is_core=True), digest(profile, is_core=False, modules=modules)])
+    if modules:
+        entry["modules"] = list(modules)
+    return entry
 
 
 def current(root, data, expected_core=None):
@@ -106,7 +122,7 @@ def current(root, data, expected_core=None):
     if expected_core is not None and item["core"] != str(expected_core):
         raise ValueError("Unexpected toolkit core")
     core = directory(item["core"])
-    if item != binding(root, directory(item["profile"]), core):
+    if item != binding(root, directory(item["profile"]), core, item.get("modules", ())):
         raise ValueError("Worktree or toolkit changed. Review before rebinding.")
     return item
 

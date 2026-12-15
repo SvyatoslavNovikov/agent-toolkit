@@ -52,13 +52,22 @@ class Client:
         self.names = [atk.read(repo / "profile.json")["name"] for repo in (HERE, self.profile)]
         if len(set(self.names)) != 2 or not all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in self.names):
             raise ValueError("Expected distinct plugin names")
-        self.key = hashlib.sha256(os.path.normcase(str(self.root)).encode()).hexdigest()[:20]
-        self.local = self.registry.parent / "projects" / self.key
-        for repo in (self.root, HERE, self.profile):
-            if self.local.is_relative_to(repo) or self.local.resolve() != self.local:
-                raise ValueError("Expected a separate machine-local directory")
+        self.local = atk.project_directory(self.registry, self.entry)
         config = self.local / "guards.json"
         self.policy = validate(json.loads(text(config)) if config.exists() or config.is_symlink() else {})
+        self.modules = []
+        kinds = atk.read(self.profile / "profile.json").get("integrations", {})
+        for name in self.entry.get("modules", []):
+            source = self.profile / "integrations" / name
+            if kinds[name] == "cli":
+                policy = validate(atk.read(source / "config.json"))
+                self.policy["secret_env"].extend(policy["secret_env"])
+                _, host = atk.integration_config(self.registry, self.entry, name)
+                if host:
+                    self.policy["write_hosts"].append(re.escape(host))
+            elif client != "claude":
+                continue
+            self.modules.append(source)
         # Extra adapters have a separate release fingerprint, preserving the base bindings.
         inputs = [self.entry, self.policy, client, str(self.registry), sys.executable,
                   text(HERE / "clients.py"), text(HERE / "run_hook.py")]
@@ -101,7 +110,7 @@ class Client:
         if self.client == "cursor":
             events = {"sessionStart": command("start"), "beforeShellExecution": command("before"),
                       "postToolUse": command("after", "^(Write|StrReplace|Edit)$"),
-                      "subagentStart": command("agent", "^generalPurpose$"),
+                      "subagentStart": command("agent", "^(generalPurpose|general-purpose)$"),
                       "preCompact": command("compact")}
         elif self.client == "claude":
             events = {"SessionStart": command("start", "startup|resume|clear|compact"),
@@ -152,6 +161,14 @@ class Client:
                 if issues:
                     raise ValueError(f"{rel}: {issues}")
                 write(out / rel, contents)
+            if repo == self.profile:
+                for module in self.modules:
+                    for file in fm.all_targets(module):
+                        rel = file.relative_to(module)
+                        contents = text(file)
+                        if (out / rel).exists() or fm.lint_text(contents, file):
+                            raise ValueError("Invalid or duplicate integration instruction " + str(rel))
+                        write(out / rel, contents)
             if roles or edits:
                 raise ValueError("Stale adapter entries")
 

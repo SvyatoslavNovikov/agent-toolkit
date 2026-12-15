@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = re.compile(r"(^|/)(\.claude|\.cursor|plugin|optional/[^/]+)/(agents/[^/]+\.md|skills/[^/]+/SKILL\.md)$")
+TARGET = re.compile(r"(^|/)(\.claude|\.cursor|plugin|optional/[^/]+|integrations/[^/]+)/(agents/[^/]+\.md|skills/[^/]+/SKILL\.md)$")
 KEY = re.compile(r"^([A-Za-z][\w-]*):(?:\s+(.*))?$")
 
 try:
@@ -97,7 +97,8 @@ def diagnostic(path: Path) -> str:
 
 
 def all_targets(root: Path = ROOT) -> list[Path]:
-    bases = [root, root / "plugin", root / ".claude", root / ".cursor", *sorted((root / "optional").glob("*/"))]
+    bases = [root, root / "plugin", root / ".claude", root / ".cursor", *sorted((root / "optional").glob("*/")),
+             *sorted((root / "integrations").glob("*/"))]
     return [p for base in bases for pat in ("agents/*.md", "skills/*/SKILL.md") for p in sorted(base.glob(pat))]
 
 

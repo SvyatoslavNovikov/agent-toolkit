@@ -89,17 +89,22 @@ def check_script(script: Path, args: list[str], rules: Rules) -> None:
 
 def check(command: str, root: Path, cwd: str, config: dict) -> str | None:
     rules = Rules(root, config)
-    if rules.hosts or rules.apply_scripts or rules.client_stems:
-        try:
-            inspect_command(command, root, cwd, rules)
-        except Confirm as exc:
-            return str(exc)
+    try:
+        inspect_command(command, root, cwd, rules)
+    except Confirm as exc:
+        return str(exc)
     return None
 
 
 def inspect_command(command: str, root: Path, cwd: str, rules: Rules) -> None:
     for seg in segments(command):
         kind, target, args = python_target(seg)
+        if kind == "script" and target and "--apply" in args:
+            filename = target.replace("\\", "/").split("/")[-1].lower()
+            if (filename == "atk.py" and "run" in args) or filename.endswith("_cli.py"):
+                raise Confirm("Запись через интеграцию с --apply.")
+        if not (rules.hosts or rules.apply_scripts or rules.client_stems):
+            continue
         if kind == "script" and target:
             script = resolve(target, cwd, root)
             if script is not None:

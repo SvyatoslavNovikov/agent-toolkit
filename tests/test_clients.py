@@ -71,6 +71,75 @@ class ClientTests(unittest.TestCase):
         (local / "guards.json").write_text(json.dumps({"write_hosts": [r"api\.example\.com"]}))
         self.targets = {}
 
+    def modules_cli(self, *args, success=True):
+        result = subprocess.run([sys.executable, "-I", "-B", str(atk.HERE / "atk.py"),
+                                 "--registry", str(self.reg), *args],
+                                cwd=self.root, capture_output=True, encoding="utf-8", errors="replace")
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stdout
+
+    def test_selective_modules(self):
+        self.assertEqual(json.loads(self.modules_cli("modules"))["modules"], [])
+        self.modules_cli("run", "jira", "--help", success=False)
+        self.modules_cli("modules", "--set", "../jira", success=False)
+        self.modules_cli("modules", "--set", "common", success=False)
+        self.modules_cli("modules", "--set", "jira", "jira", success=False)
+        state = json.loads(self.modules_cli("modules", "--set", "jira", "figma"))
+        self.assertEqual(state["modules"], ["figma", "jira"])
+        config = Path(state["config_dir"]) / "jira.config.json"
+        self.assertFalse(config.exists())
+        self.modules_cli("run", "jira", "--help")
+        self.modules_cli("run", "confluence", "--help", success=False)
+        self.modules_cli("run", "figma", "--help", success=False)
+        self.modules_cli("run", "jira", "digest", "ACME-1", success=False)
+        config.parent.mkdir(parents=True)
+        config.write_text('{"base_url":"https://jira.invalid","token":"forbidden"}')
+        self.modules_cli("run", "jira", "--help", success=False)
+        config.write_text('{"base_url":"https://jira.invalid"}')
+        for client in ("claude", "codex", "cursor"):
+            target = self.target(client)
+            folder = target.verify()[1]
+            self.assertTrue((folder / "skills/jira/SKILL.md").exists())
+            self.assertEqual((folder / "agents/figma-reader.md").exists(), client == "claude")
+            self.assertFalse((folder / "skills/confluence").exists())
+            self.assertFalse((folder / "skills/testit").exists())
+            self.assertIn("JIRA_TOKEN", target.policy["secret_env"])
+            self.assertIn(r"jira\.invalid", target.policy["write_hosts"])
+            self.assertNotIn("CONF_TOKEN", target.policy["secret_env"])
+        self.assertEqual(json.loads(self.modules_cli("modules", "--set"))["modules"], [])
+        self.assertTrue(config.exists())
+        self.assertNotEqual(Client(self.root, "cursor", self.reg).stamp, self.targets["cursor"].stamp)
+
+    def test_integrations_per_root(self):
+        import shutil
+        other = self.base / "B"
+        shutil.copytree(self.root, other)
+        atk.update(self.reg, other, atk.binding(other, self.profile))
+        self.modules_cli("modules", "--set", "confluence", "testit")
+        for name in ("confluence", "testit"):
+            self.modules_cli("run", name, "--help")
+        self.assertNotIn("modules", atk.current(other, atk.load(self.reg)))
+        self.assertNotEqual(atk.module_configs(self.reg, atk.current(other, atk.load(self.reg))),
+                            atk.module_configs(self.reg, atk.current(self.root, atk.load(self.reg))))
+        self.assertEqual(Client(other, "cursor", self.reg).modules, [])
+
+    def test_module_integrity(self):
+        import shutil
+        mirror = self.base / "method"
+        shutil.copytree(self.profile, mirror, ignore=shutil.ignore_patterns(".git"))
+        atk.update(self.reg, self.root, atk.binding(self.root, mirror, ["jira"]), replace=True)
+        (mirror / "integrations/testit/README.md").write_text("unselected")
+        atk.current(self.root, atk.load(self.reg))
+        (mirror / "integrations/common/scripts/lib/artifacts.py").write_text("changed")
+        with self.assertRaises(ValueError):
+            atk.current(self.root, atk.load(self.reg))
+
+    def test_module_write_guard(self):
+        for cmd in ('python -I -B "C:/my toolkit/atk.py" run jira publish X-1',
+                    'python -B ./jira_cli.py publish X-1'):
+            self.assertEqual(evaluate(cmd, self.root, self.root, {})[0], "allow")
+            self.assertEqual(evaluate(cmd + " --apply", self.root, self.root, {})[0], "ask")
+
     def target(self, client):
         if client not in self.targets:
             target = Client(self.root, client, self.reg)
