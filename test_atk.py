@@ -130,6 +130,27 @@ class RegistryTests(unittest.TestCase):
         (elsewhere / "atk.py").write_text("raise SystemExit('unexpected execution')")
         self.lookup(moved)
 
+    def test_sync_requires_verified_capability(self):
+        script = self.profile / "lint.py"
+        script.write_text("import sys\nprint(sys.argv[1:])", encoding="utf-8")
+        cli = [sys.executable, "-I", "-B", str(HERE / "atk.py"), "--registry", str(self.reg)]
+
+        def invoke(command):
+            return subprocess.run(cli + [command], cwd=self.root, capture_output=True)
+
+        update(self.reg, self.root, binding(self.root, self.profile), replace=True)
+        self.assertEqual(invoke("sync").returncode, 2)
+        manifest = self.profile / "profile.json"
+        spec = json.loads(manifest.read_text())
+        spec["supports_sync"] = True
+        manifest.write_text(json.dumps(spec))
+        self.assertEqual(invoke("sync").returncode, 2)
+        update(self.reg, self.root, binding(self.root, self.profile), replace=True)
+        self.assertNotIn(b"--sync", invoke("lint").stdout)
+        result = invoke("sync")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"--sync", result.stdout)
+
     def test_isolation_and_removal(self):
         self.assertEqual(self.paths(self.root), self.entry["plugins"])
         self.assertFalse(self.paths(self.other))

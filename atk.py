@@ -101,7 +101,7 @@ def main():
     parser.add_argument("--registry", type=Path, default=REGISTRY)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("install-resolver").add_argument("--replace", action="store_true")
-    for name in ("bind", "unbind", "status", "lint", "cursor", "cursor-config", "codex-check"):
+    for name in ("bind", "unbind", "status", "lint", "sync", "cursor", "cursor-config", "codex-check"):
         cmd = commands.add_parser(name)
         if name not in ("cursor", "cursor-config"):
             cmd.add_argument("--root", type=Path, default=Path.cwd())
@@ -139,8 +139,13 @@ def main():
     entry = current(root, load(file))
     profile = Path(entry["profile"])
     spec = read(profile / "profile.json")
-    if args.action == "lint":
-        return subprocess.call([sys.executable, "-I", "-B", str(profile / spec["lint"]), "--root", str(root)])
+    if args.action in ("lint", "sync"):
+        command = [sys.executable, "-I", "-B", str(profile / spec["lint"]), "--root", str(root)]
+        if args.action == "sync":
+            if spec.get("supports_sync") is not True:
+                raise ValueError("Profile does not support sync")
+            command.append("--sync")
+        return subprocess.call(command)
     if args.action == "codex-check":
         from check_codex import check
         check(entry)
