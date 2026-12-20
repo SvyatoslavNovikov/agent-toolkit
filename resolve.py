@@ -113,10 +113,16 @@ def binding(root, profile, core_dir, modules=()):
     return entry
 
 
+class UnboundRoot(ValueError):
+    """No entry for this exact worktree in a readable registry."""
+
+
 def current(root, data, expected_core=None):
     item = next((b for b in data["bindings"] if Path(b["root"]) == root), None)
     if not item:
-        raise ValueError("No matching binding")
+        # A nested directory must never be offered initial setup.
+        identity(root)
+        raise UnboundRoot("No matching binding")
     if item.get("identity") != identity(root):
         raise ValueError("Worktree changed. Review before rebinding.")
     if expected_core is not None and item["core"] != str(expected_core):
@@ -135,9 +141,12 @@ def main():
         # Never import or execute a project's or a registered toolkit's code.
         registry = Path(__file__).resolve().with_name("registry.json")
         entry = current(Path.cwd(), load(registry))
+    except UnboundRoot:
+        print("No valid binding [UNBOUND]. Set up this root with a trusted toolkit.", file=sys.stderr)
+        return 2
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, AttributeError):
         # Even filesystem errors can contain paths from an invalid binding.
-        print("No valid binding for this worktree. Check setup with a trusted toolkit.", file=sys.stderr)
+        print("No valid binding [INVALID]. Check root and setup before rebinding.", file=sys.stderr)
         return 2
     print(json.dumps({key: entry[key] for key in ("root", "core", "profile")}))
     return 0
