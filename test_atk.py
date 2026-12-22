@@ -49,6 +49,23 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertNotIn(str(self.reg.parent.parent), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+        return result.stderr
+
+    def test_setup_diagnostics_distinguish_missing_from_invalid(self):
+        install_resolver(self.reg)
+        before = self.reg.read_bytes()
+        self.assertIn("[UNBOUND]", self.lookup(self.other))
+        nested = self.other / "nested"
+        nested.mkdir()
+        self.assertIn("[INVALID]", self.lookup(nested))
+        (self.profile / "SETUP.md").write_text("changed")
+        self.assertIn("[INVALID]", self.lookup(self.root))
+        self.assertEqual(self.reg.read_bytes(), before)
+        self.reg.write_text("{")
+        self.assertIn("[INVALID]", self.lookup(self.other))
+        self.reg.unlink()
+        self.assertIn("[UNBOUND]", self.lookup(self.other))
+        self.assertFalse(self.reg.exists())
 
     def test_isolated_lookup(self):
         install_resolver(self.reg)
@@ -75,7 +92,7 @@ class RegistryTests(unittest.TestCase):
         update(self.reg, self.other, binding(self.other, self.profile))
         (self.root / ".git").rename(self.root / ".previous")
         (self.root / ".git").mkdir()
-        self.lookup(self.root)
+        self.assertIn("[INVALID]", self.lookup(self.root))
         self.lookup(self.other, valid=True)
         (self.profile / "lint.py").write_text("# changed")
         self.lookup(self.other)
