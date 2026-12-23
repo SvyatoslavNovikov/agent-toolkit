@@ -46,9 +46,10 @@ class Client:
     def __init__(self, root, client, registry):
         self.client = client
         self.root = directory(str(root.absolute()))
-        self.registry = registry.resolve()
+        self.registry = atk.resolve.runtime_registry(registry)
         self.entry = atk.current(self.root, atk.load(self.registry))
         self.profile = Path(self.entry["profile"])
+        self.application = atk.application(self.registry, self.entry)
         self.names = [atk.read(repo / "profile.json")["name"] for repo in (HERE, self.profile)]
         if len(set(self.names)) != 2 or not all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in self.names):
             raise ValueError("Expected distinct plugin names")
@@ -69,7 +70,7 @@ class Client:
                 continue
             self.modules.append(source)
         # Extra adapters have a separate release fingerprint, preserving the base bindings.
-        inputs = [self.entry, self.policy, client, str(self.registry), sys.executable,
+        inputs = [self.entry, self.application, self.policy, client, str(self.registry), sys.executable,
                   text(HERE / "clients.py"), text(HERE / "run_hook.py")]
         for folder in (HERE / "core", HERE / "adapters", self.profile / "adapters",
                        self.profile / "rules"):
@@ -215,8 +216,9 @@ def main():
     parser.add_argument("action", choices=("build", "check", "cursor-open"))
     parser.add_argument("--client", choices=CLIENTS)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--registry", type=Path, default=atk.REGISTRY)
+    parser.add_argument("--registry", type=Path)
     args = parser.parse_args()
+    args.registry = atk.resolve.runtime_registry(args.registry)
     if args.action == "cursor-open":
         try:
             print(json.dumps(cursor_open(json.loads(sys.stdin.buffer.read()), args.registry)))

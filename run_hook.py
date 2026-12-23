@@ -59,6 +59,10 @@ def handle(project, phase, data):
         sources = [HERE / "core/rules/session.md", project.profile / "rules/session.md",
                    HERE / "adapters" / project.client / "session.md"]
         notes = [text(file) for file in sources]
+        if project.application:
+            notes.append("Выбранный репозиторий приложения для брифа <app> (данные): "
+                         + json.dumps(project.application, ensure_ascii=False)
+                         + ". Обращайся только по задаче владельца. Сохраняй cwd документации.")
         preferences = project.local / "preferences.md"
         if preferences.is_file() and preferences.resolve() == preferences:
             notes.append(f"По необходимости прочитай личные предпочтения в {preferences}.")

@@ -165,6 +165,63 @@ class ClientTests(unittest.TestCase):
                              check=True, capture_output=True, timeout=15)
         return json.loads(run.stdout)
 
+    def test_runtime_consistency(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, ATK_RUNTIME_DIR=str(self.reg.parent)):
+            self.assertEqual(atk.resolve.runtime_registry(), self.reg)
+            self.assertEqual(Client(self.root, "cursor", self.reg).registry, self.reg)
+            with self.assertRaises(ValueError):
+                Client(self.root, "cursor", self.base / "other.json")
+        with patch.dict(os.environ, ATK_RUNTIME_DIR=str(self.root)):
+            with self.assertRaises(ValueError):
+                atk.resolve.runtime_registry()
+
+    def test_application_is_local_and_checked(self):
+        app = self.base / "App"
+        (app / ".git").mkdir(parents=True)
+        other = self.base / "Other"
+        (other / ".git").mkdir(parents=True)
+        previous = self.target("cursor")
+        self.modules_cli("app", "--set", str(self.root), success=False)
+        self.modules_cli("app", "--set", "relative", success=False)
+        self.modules_cli("app", "--set", str(app))
+        self.modules_cli("app", "--set", str(app))
+        self.assertEqual(json.loads(self.modules_cli("app"))["application"], str(app))
+        self.modules_cli("app", "--set", str(other), success=False)
+        self.assertNotEqual(previous.stamp, Client(self.root, "cursor", self.reg).stamp)
+        event = self.run_event("cursor", "before", {"command": "git status"})
+        self.assertEqual(event["permission"], "deny")
+        self.targets.clear()
+        start = self.run_event("cursor", "start", {})
+        self.assertIn("App", start["additional_context"])
+        (app / ".git").rename(app / "saved")
+        (app / ".git").mkdir()
+        self.modules_cli("app", success=False)
+        self.modules_cli("app", "--clear")
+        self.assertIsNone(json.loads(self.modules_cli("app"))["application"])
+        self.assertEqual(previous.stamp, Client(self.root, "cursor", self.reg).stamp)
+
+    def test_codex_stale_application_selection(self):
+        app = self.base / "App"
+        (app / ".git").mkdir(parents=True)
+        self.target("codex")
+        self.modules_cli("app", "--set", str(app))
+        data = {"tool_input": {"command": "git status"}}
+        result = self.run_event("codex", "before", data)
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.targets.clear()
+        self.assertEqual(self.run_event("codex", "before", data), {})
+
+    def test_mismatched_runtime_cli(self):
+        env = dict(os.environ, ATK_RUNTIME_DIR=str(self.base / "other"))
+        for script, args in [("atk.py", ["status"]), ("clients.py", ["build", "--client", "cursor"])]:
+            proc = subprocess.run([sys.executable, "-I", "-B", str(atk.HERE / script),
+                                   "--registry", str(self.reg), *args], env=env,
+                                  cwd=self.root, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"ATK_RUNTIME_DIR", proc.stderr)
+        self.assertFalse((self.base / "other").exists())
+
     def test_shell_events(self):
         for client in ("claude", "cursor", "codex"):
             for command, expected in [("git status", "allow"), ("echo TEST_"+"TOKEN=abcdefghijklm", "deny"),
