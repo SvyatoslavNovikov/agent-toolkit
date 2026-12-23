@@ -165,6 +165,40 @@ class ClientTests(unittest.TestCase):
                              check=True, capture_output=True, timeout=15)
         return json.loads(run.stdout)
 
+    def test_runtime_consistency(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, ATK_RUNTIME_DIR=str(self.reg.parent)):
+            self.assertEqual(atk.resolve.runtime_registry(), self.reg)
+            self.assertEqual(Client(self.root, "claude", self.reg).registry, self.reg)
+            with self.assertRaises(ValueError):
+                Client(self.root, "claude", self.base / "other.json")
+        with patch.dict(os.environ, ATK_RUNTIME_DIR=str(self.root)):
+            with self.assertRaises(ValueError):
+                atk.resolve.runtime_registry()
+
+    def test_application_is_local_and_checked(self):
+        app = self.base / "App"
+        (app / ".git").mkdir(parents=True)
+        other = self.base / "Other"
+        (other / ".git").mkdir(parents=True)
+        previous = self.target("claude")
+        self.modules_cli("app", "--set", str(self.root), success=False)
+        self.modules_cli("app", "--set", str(app))
+        self.assertEqual(json.loads(self.modules_cli("app"))["application"], str(app))
+        self.modules_cli("app", "--set", str(other), success=False)
+        self.assertNotEqual(previous.stamp, Client(self.root, "claude", self.reg).stamp)
+        event = self.run_event("claude", "before", {"tool_input": {"command": "git status"}})
+        self.assertEqual(event["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.targets.clear()
+        start = self.run_event("claude", "start", {})
+        self.assertIn("App", start["hookSpecificOutput"]["additionalContext"])
+        (app / ".git").rename(app / "saved")
+        (app / ".git").mkdir()
+        self.modules_cli("app", success=False)
+        self.modules_cli("app", "--clear")
+        self.assertIsNone(json.loads(self.modules_cli("app"))["application"])
+        self.assertEqual(previous.stamp, Client(self.root, "claude", self.reg).stamp)
+
     def test_shell_events(self):
         for client in ("claude", "cursor", "codex"):
             for command, expected in [("git status", "allow"), ("echo TEST_"+"TOKEN=abcdefghijklm", "deny"),

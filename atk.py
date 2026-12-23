@@ -133,6 +133,35 @@ def update(file, root, entry, replace=False, expected=None):
         lock.unlink()
 
 
+def application(file, entry, select_path=None, clear=False):
+    """Keep the optional association local. Never run application code."""
+    folder = project_directory(file, entry)
+    path = folder / "application.json"
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("Unexpected application config link")
+    if clear:
+        path.unlink(missing_ok=True)
+        return None
+    if select_path is None and not path.exists():
+        return None
+    saved = read(path) if path.exists() else None
+    if path.exists() and not isinstance(saved, dict):
+        raise ValueError("Invalid application selection")
+    app = resolve.directory(str(select_path) if select_path is not None else saved["root"])
+    for other in (file.parent, *(Path(entry[k]) for k in ("root", "core", "profile"))):
+        if app.is_relative_to(other) or other.is_relative_to(app):
+            raise ValueError("Application must be a separate worktree")
+    record = {"root": str(app), "identity": resolve.identity(app),
+              "documentation": entry["identity"]}
+    if saved != record:
+        if select_path is None or saved is not None:
+            raise ValueError("Application changed. Review, clear and select again.")
+        folder.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as output:
+            json.dump(record, output)
+    return str(app)
+
+
 def cursor(event, file):
     try:
         if not isinstance(event, dict) or event.get("hook_event_name") != "workspaceOpen":
@@ -149,8 +178,12 @@ def cursor(event, file):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--registry", type=Path, default=REGISTRY)
+    parser.add_argument("--registry", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
+    app = commands.add_parser("app", help="Inspect or select a local application repository")
+    actions = app.add_mutually_exclusive_group()
+    actions.add_argument("--set", type=Path, metavar="ABSOLUTE_PATH")
+    actions.add_argument("--clear", action="store_true")
     commands.add_parser("install-resolver").add_argument("--replace", action="store_true")
     for name in ("bind", "unbind", "status", "lint", "sync", "modules", "run", "cursor", "cursor-config", "codex-check"):
         cmd = commands.add_parser(name)
@@ -166,7 +199,7 @@ def main():
             cmd.add_argument("--profile", type=Path, required=True)
             cmd.add_argument("--replace", action="store_true")
     args = parser.parse_args()
-    file = args.registry.resolve()
+    file = resolve.runtime_registry(args.registry)
     if args.action == "install-resolver":
         install_resolver(file, args.replace)
         return 0
@@ -187,7 +220,7 @@ def main():
             line = shlex.join(command)
         print(json.dumps({"version": 1, "hooks": {"workspaceOpen": [{"command": line}]}}, indent=2))
         return 0
-    root = args.root.absolute()
+    root = Path.cwd() if args.action == "app" else args.root.absolute()
     if args.action == "unbind":
         update(file, root, None)
         return 0
@@ -196,6 +229,9 @@ def main():
     entry = current(root, load(file))
     profile = Path(entry["profile"])
     spec = read(profile / "profile.json")
+    if args.action == "app":
+        print(json.dumps({"application": application(file, entry, args.set, args.clear)}))
+        return 0
     if args.action == "modules":
         if args.set is not None:
             selected = binding(root, profile, args.set)

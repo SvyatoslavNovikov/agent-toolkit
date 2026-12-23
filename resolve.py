@@ -133,13 +133,30 @@ def current(root, data, expected_core=None):
     return item
 
 
+def runtime_registry(explicit=None):
+    """Use one location for a standalone resolver, CLI and client hooks."""
+    configured = os.environ.get("ATK_RUNTIME_DIR")
+    if configured is None:
+        return (Path(explicit) if explicit is not None else
+                Path.home() / ".agent-toolkit" / "registry.json").resolve()
+    folder = Path(configured)
+    if (not folder.is_absolute() or folder.drive.startswith(chr(92))
+            or folder.resolve() != folder
+            or any((p / ".git").exists() for p in (folder, *folder.parents))):
+        raise ValueError("Expected an absolute local runtime outside Git")
+    selected = folder / "registry.json"
+    if selected.resolve() != selected or (explicit is not None and Path(explicit).resolve() != selected):
+        raise ValueError("Registry does not match ATK_RUNTIME_DIR")
+    return selected
+
+
 def main():
     if len(sys.argv) != 1:
         print("Run resolve.py without arguments from the project root.", file=sys.stderr)
         return 2
     try:
         # Never import or execute a project's or a registered toolkit's code.
-        registry = Path(__file__).resolve().with_name("registry.json")
+        registry = runtime_registry(Path(__file__).resolve().with_name("registry.json"))
         entry = current(Path.cwd(), load(registry))
     except UnboundRoot:
         print("No valid binding [UNBOUND]. Set up this root with a trusted toolkit.", file=sys.stderr)
