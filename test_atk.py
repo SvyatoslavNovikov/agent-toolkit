@@ -129,7 +129,7 @@ class RegistryTests(unittest.TestCase):
         install_resolver(self.reg)
         elsewhere = self.root.parent / "tools elsewhere" / "ядро"
         for name in ("plugin", "profile.json", "SETUP.md", "atk.py", "workspace_open.py",
-                     "resolve.py", "check_codex.py"):
+                     "resolve.py", "check_codex.py", "adapters/codex", "adapters/__init__.py"):
             src = HERE / name
             if src.is_dir():
                 shutil.copytree(src, elsewhere / name)
@@ -144,6 +144,12 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.lookup(moved, valid=True),
                          dict(root=str(moved), core=str(elsewhere), profile=str(self.profile)))
         self.assertFalse(self.paths(moved))
+        models = elsewhere / "adapters/codex/roles.json"
+        original = models.read_bytes()
+        models.write_text("{}")
+        self.lookup(moved)
+        models.write_bytes(original)
+        self.lookup(moved, valid=True)
         (elsewhere / "atk.py").write_text("raise SystemExit('unexpected execution')")
         self.lookup(moved)
 

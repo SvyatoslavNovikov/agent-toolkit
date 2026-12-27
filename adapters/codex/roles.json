@@ -1,0 +1,4 @@
+{
+  "researcher": {"model": "gpt-6.2-sol", "effort": "medium", "complex": "high"},
+  "validator": {"model": "gpt-6-luna", "effort": "high"}
+}

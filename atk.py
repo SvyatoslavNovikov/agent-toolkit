@@ -188,10 +188,13 @@ def main():
     actions.add_argument("--set", type=Path, metavar="ABSOLUTE_PATH")
     actions.add_argument("--clear", action="store_true")
     commands.add_parser("install-resolver").add_argument("--replace", action="store_true")
-    for name in ("bind", "unbind", "status", "lint", "sync", "modules", "run", "cursor", "cursor-config", "codex-check"):
+    for name in ("bind", "unbind", "status", "lint", "sync", "modules", "run", "cursor", "cursor-config", "codex-check", "codex-role"):
         cmd = commands.add_parser(name)
         if name not in ("cursor", "cursor-config"):
             cmd.add_argument("--root", type=Path, default=Path.cwd())
+        if name == "codex-role":
+            cmd.add_argument("role")
+            cmd.add_argument("--complex", action="store_true")
         if name == "modules":
             cmd.add_argument("--set", nargs="*", metavar="NAME", help="Replace the complete selection")
         if name == "run":
@@ -255,15 +258,24 @@ def main():
                 raise ValueError("Profile does not support sync")
             command.append("--sync")
         return subprocess.call(command)
+    if args.action == "codex-role":
+        from adapters.codex.roles import catalog, launch
+        print(json.dumps(launch(catalog(HERE, profile), args.role, args.complex)))
+        return 0
     if args.action == "codex-check":
         from check_codex import check
         check(entry)
         return 0
+    codex_roles = []
+    if spec.get("codex_roles") is True:
+        from adapters.codex.roles import catalog
+        codex_roles = sorted(catalog(HERE, profile))
     print(json.dumps({"root": str(root), "core": str(HERE), "profile": str(profile), "version": spec["version"],
                       "modules": entry.get("modules", []),
                       "instructions": str(profile / "SETUP.md"), "plugins": entry["plugins"],
                       "skills": sorted(s.parent.name for p in entry["plugins"] for s in Path(p).glob("skills/*/SKILL.md")),
                       "roles": sorted(s.stem for p in entry["plugins"] for s in Path(p).glob("agents/*.md")),
+                      "codex_roles": codex_roles,
                       "project_config": (root / ".codex/config.toml").exists()},
                      ensure_ascii=False, indent=2))
     return 0

@@ -123,6 +123,10 @@ class Client:
 
     def render(self, dest):
         client = self.client
+        if client == "codex" and atk.read(self.profile / "profile.json").get("codex_roles") is True:
+            from adapters.codex.roles import agents
+            for fields, toml in agents(HERE, self.profile):
+                write(dest / "agents" / (fields["name"] + ".toml"), toml)
         for repo in (HERE, self.profile):
             source = repo / "plugin"
             overrides = repo / "adapters" / client
@@ -229,7 +233,10 @@ def main():
         parser.error("--client is required")
     target = Client(args.root, args.client, args.registry)
     paths = target.build() if args.action == "build" else target.verify()
-    print(json.dumps({"plugins": list(map(str, paths)), "local": str(target.local)}, indent=2))
+    result = {"plugins": list(map(str, paths)), "local": str(target.local)}
+    if args.client == "codex" and (target.output / "agents").is_dir():
+        result["agents"] = str(target.output / "agents")
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

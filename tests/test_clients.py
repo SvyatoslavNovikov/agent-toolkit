@@ -234,6 +234,72 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(action, "deny" if client == "codex" and expected == "ask" else expected)
                 self.assertNotIn("abcdefghijklm", str(result))
 
+    def test_codex_launch_parameters(self):
+        status = json.loads(self.modules_cli("status"))
+        self.assertEqual(len(status["roles"]), 6)
+        self.assertEqual(set(status["codex_roles"]), set(status["roles"]) | {"researcher", "validator"})
+        for role, model, base, raised in (
+            ("researcher", "gpt-6.2-sol", "medium", "high"),
+            ("validator", "gpt-6-luna", "high", "high"),
+            ("req-writer", "gpt-6.2-sol", "medium", "high"),
+            ("req-reviewer", "gpt-6.3-astra", "high", "xhigh"),
+            ("test-case-author", "gpt-6.2-sol", "high", "xhigh"),
+            ("app-developer", "gpt-6.2-sol", "high", "xhigh"),
+            ("code-reviewer", "gpt-6.3-astra", "high", "xhigh"),
+            ("playwright-runner", "gpt-6.1-terra", "medium", "high"),
+        ):
+            for flags, effort in (([], base), (["--complex"], raised)):
+                with self.subTest(role=role, flags=flags):
+                    data = json.loads(self.modules_cli("codex-role", role, *flags))
+                    self.assertEqual(data["name"], role if effort == base else role + "-" + effort)
+                    self.assertEqual(data["model"], model)
+                    self.assertEqual(data["model_reasoning_effort"], effort)
+                    self.assertIn("Не делегируй", data["guard"])
+                    self.assertEqual(Path(data["source"]).stem, role)
+                    self.assertTrue(Path(data["source"]).is_file())
+        self.modules_cli("codex-role", "../bad", success=False)
+
+    def test_codex_agents_packaged_outside_plugins(self):
+        from adapters.codex.roles import agents
+        before = set(self.root.rglob("*"))
+        target = self.target("codex")
+        target.verify()
+        paths = {p.stem: p for p in (target.output / "agents").glob("*.toml")}
+        self.assertEqual(len(paths), 15)
+        for fields, _ in agents(atk.HERE, self.profile):
+            data = paths[fields["name"]].read_text(encoding="utf-8")
+            if sys.version_info >= (3, 11):
+                import tomllib
+                self.assertEqual(tomllib.loads(data), fields)
+            self.assertIn("Не делегируй", data)
+            self.assertNotIn(str(self.root), data)
+            self.assertNotIn("sandbox_mode =", data)
+        self.assertIn("P0", paths["req-reviewer"].read_text(encoding="utf-8"))
+        self.assertEqual(set(self.root.rglob("*")), before)
+        paths["validator"].write_text("changed")
+        with self.assertRaises(ValueError):
+            target.verify()
+        with self.assertRaises(ValueError):
+            target.build()
+
+    def test_codex_settings_bound_to_profile(self):
+        import shutil
+        from adapters.codex.roles import catalog
+        mirror = self.base / "profile"
+        shutil.copytree(self.profile, mirror, ignore=shutil.ignore_patterns(".git"))
+        atk.update(self.reg, self.root, atk.binding(self.root, mirror), replace=True)
+        path = mirror / "adapters/codex/roles.json"
+        roles = atk.read(path)
+        roles["req-reviewer"]["complex"] = "medium"
+        path.write_text(json.dumps(roles))
+        self.modules_cli("codex-role", "req-reviewer", success=False)
+        with self.assertRaises(ValueError):
+            catalog(atk.HERE, mirror)
+        del roles["req-reviewer"]
+        path.write_text(json.dumps(roles))
+        with self.assertRaises(ValueError):
+            catalog(atk.HERE, mirror)
+
     def test_codex_keeps_git_docs_instructions(self):
         _, docs = self.target("codex").verify()
         skill = Path("skills/git-docs/SKILL.md")

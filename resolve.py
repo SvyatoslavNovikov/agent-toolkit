@@ -53,6 +53,11 @@ def identity(root):
 def digest(base, *, is_core, modules=()):
     h = hashlib.sha256()
     names = ["plugin", "SETUP.md", "profile.json"]
+    # Older installations lack the opt-in flag and keep their original fingerprints.
+    if read(base / "profile.json").get("codex_roles") is True:
+        names.append("adapters/codex")
+        if is_core:
+            names.append("adapters/__init__.py")
     if is_core:
         names.extend(["resolve.py", "atk.py", "workspace_open.py", "check_codex.py"])
     else:

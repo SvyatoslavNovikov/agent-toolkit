@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -49,3 +50,25 @@ def check(entry):
             if not skills or found != (sorted(skills) if args else []):
                 raise RuntimeError("Unexpected skills: " + str(found))
             print("profile" if args else "default", found)
+
+        spec = Path(entry["profile"]) / "profile.json"
+        if json.loads(spec.read_text(encoding="utf-8")).get("codex_roles") is not True:
+            return
+
+        # A standalone agents directory is separate from plugin discovery.
+        from adapters.codex.roles import agents
+        target = home / "agents"
+        target.mkdir(exist_ok=True)
+        expected = {}
+        for fields, toml in agents(Path(entry["core"]), Path(entry["profile"])):
+            name = fields["name"]
+            expected[name] = (fields["model"], fields["model_reasoning_effort"])
+            (target / (name + ".toml")).write_text(toml, encoding="utf-8", newline="\n")
+        output = cli("--profile", "atk", "debug", "prompt-input", "probe")
+        # debug prompt-input exposes each role in a separate block of the tool instructions.
+        prompt = output.replace("\\n", "\n")
+        for name, (model, effort) in expected.items():
+            block = re.search(r"(?m)^" + re.escape(name) + r": \{\n([\s\S]*?)\n\}", prompt)
+            if not block or not all(f"`{value}`" in block[1] for value in (model, effort)):
+                raise RuntimeError(f"Cannot confirm Codex role settings: {name}")
+        print("custom agents", sorted(expected))
