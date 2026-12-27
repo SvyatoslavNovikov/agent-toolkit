@@ -234,6 +234,12 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(action, "deny" if client == "codex" and expected == "ask" else expected)
                 self.assertNotIn("abcdefghijklm", str(result))
 
+    def test_codex_keeps_git_docs_instructions(self):
+        _, docs = self.target("codex").verify()
+        skill = Path("skills/git-docs/SKILL.md")
+        self.assertEqual((docs / skill).read_text(encoding="utf-8"),
+                         (self.profile / "plugin" / skill).read_text(encoding="utf-8"))
+
     def test_start_and_post(self):
         file = self.root / "docs/requirements/bugs/broken.md"
         file.parent.mkdir()
@@ -241,6 +247,10 @@ class ClientTests(unittest.TestCase):
         for client in ("claude", "cursor"):
             start = self.run_event(client, "start", {})
             self.assertIn("context.md", str(start))
+            policy = (atk.HERE / "core/rules/session.md").read_text(encoding="utf-8").strip()
+            context = (start["additional_context"] if client == "cursor"
+                       else start["hookSpecificOutput"]["additionalContext"])
+            self.assertIn(policy, context)
             result = self.run_event(client, "after", {"tool_input": {"file_path": str(file)}})
             self.assertIn("broken.md", str(result))
         file = self.root / ".cursor/agents/a.md"
